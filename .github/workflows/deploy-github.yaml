@@ -87,10 +87,49 @@ jobs:
             - name: Setup Pages
               uses: actions/configure-pages@v6
 
+            - name: Archive artifact
+              shell: bash
+              env:
+                  INPUT_PATH: ${{ inputs.dist-folder }}
+              run: |
+                  tar \
+                      --dereference --hard-dereference \
+                      --directory "$INPUT_PATH" \
+                      -cvf "$RUNNER_TEMP/artifact.tar" \
+                      --exclude=.git \
+                      --exclude=.github \
+                      --exclude=.[^/]* \
+                      .
+
             - name: Upload artifact
-              uses: actions/upload-pages-artifact@v5
+              id: upload-artifact
+              uses: actions/upload-artifact@v7
               with:
-                  path: ${{ inputs.dist-folder }}
+                  name: github-pages
+                  path: ${{ runner.temp }}/artifact.tar
+                  retention-days: 1
+                  overwrite: true
+                  if-no-files-found: error
+
+            - name: Wait for artifact metadata
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  ARTIFACT_ID: ${{ steps.upload-artifact.outputs.artifact-id }}
+                  REPOSITORY: ${{ github.repository }}
+                  RUN_ID: ${{ github.run_id }}
+              run: |
+                  for attempt in $(seq 1 15); do
+                      count=$(gh api "repos/$REPOSITORY/actions/runs/$RUN_ID/artifacts?name=github-pages" --jq "[.artifacts[] | select(.id == ($ARTIFACT_ID))] | length")
+                      if [ "$count" = "1" ]; then
+                          echo "Pages artifact $ARTIFACT_ID is visible to the API"
+                          exit 0
+                      fi
+                      echo "Waiting for Pages artifact metadata ($attempt/15)..."
+                      sleep 2
+                  done
+                  echo "::error::Pages artifact $ARTIFACT_ID was not visible in GitHub API after 30s"
+                  exit 1
 
             - name: Deploy to GitHub Pages
               id: deployment
